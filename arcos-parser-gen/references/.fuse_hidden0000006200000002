@@ -1,0 +1,379 @@
+# ArcOS Parser Schema Patterns
+
+Quick reference for common schema patterns in arcOS parsers. Use these as starting points when proposing schemas.
+
+## MANDATORY CONVENTIONS (apply to ALL patterns)
+
+Before using any pattern below, remember these 4 rules:
+
+1. **ALL fields must be `Optional()`** — No exceptions. Every leaf, every nested dict.
+2. **Use underscores, not hyphens** — Convert `level-capability` → `level_capability` in schema field names.
+3. **Flatten `state`/`config` wrappers** — Never include `state` or `config` as keys in the output schema. Promote inner fields up.
+4. **Strip ALL namespace prefixes** — Remove `openconfig-*:`, `oc-*:`, `arcos-*:` from both keys and values.
+
+---
+
+## Pattern 1: Simple Flat Output
+
+Used for commands that return a single-level structure with no repetition (e.g., `show version`).
+
+**JSON Example:**
+```json
+{
+  "data": {
+    "openconfig-system:system": {
+      "arcos-openconfig-system-augments:version": {
+        "state": {
+          "platform": "Virtual",
+          "sw-version": "8.2.1A",
+          "software": "Arrcus ArcOS"
+        }
+      }
+    }
+  }
+}
+```
+
+**Schema (flattened — no `state` wrapper, all Optional):**
+```python
+schema = {
+    Optional("version"): {
+        Optional("platform"): str,
+        Optional("sw_version"): str,       # underscore, not hyphen
+        Optional("software"): str,
+        Optional("uptime"): str,
+    }
+}
+```
+
+**Key Points:**
+- Top-level key is a condensed version of the command name
+- `state` wrapper from JSON is flattened out
+- ALL fields are `Optional()`
+- Hyphens converted to underscores (`sw-version` → `sw_version`)
+
+---
+
+## Pattern 2: Network Instance + Protocol Hierarchy
+
+Used for protocol commands that navigate the network-instance hierarchy (ISIS, BGP, etc.).
+
+**JSON Structure:**
+```
+data["openconfig-network-instance:network-instances"]
+  -> network-instance[name="default"]
+    -> protocols.protocol[name="default"]
+      -> <protocol> (e.g., "isis", "bgp")
+        -> <container>
+          -> state -> {actual fields}   ← FLATTEN THIS
+```
+
+**Schema (correct — flattened, underscored, all Optional):**
+```python
+schema = {
+    "network-instance": {
+        Any(): {                              # network instance name
+            "isis": {
+                Any(): {                      # protocol instance name
+                    Optional("global"): {     # flattened — no "state" wrapper
+                        Optional("net"): list,
+                        Optional("level_capability"): str,   # underscore
+                        Optional("max_ecmp_paths"): int,     # underscore
+                        Optional("is_type"): str,            # prefix stripped + underscore
+                        Optional("table_id"): int,           # prefix stripped + underscore
+                        Optional("area_address"): list,      # prefix stripped + underscore
+                        Optional("system_id"): str,          # prefix stripped + underscore
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- Use `Any()` for network instance names and protocol instance names
+- The `"isis"` key (or `"bgp"`, etc.) appears directly under the protocol instance
+- `state`/`config` wrappers are **removed** — fields promoted up
+- ALL field names use underscores
+- ALL leaf fields wrapped in `Optional()`
+- Namespace prefixes stripped from augmented keys (`arcos-openconfig-isis-augments:is-type` → `is_type`)
+
+---
+
+## Pattern 3: Interface with Sub-Resources
+
+Used for interface commands with nested levels, adjacencies, or statistics.
+
+**JSON Structure:**
+```
+isis -> interfaces -> interface[interface-id="swp1"]
+  -> levels -> level[level-number="1"]
+    -> adjacencies -> adjacency[system-id="0000.0000.0001"]
+      -> state -> {adjacency_state, hold_time, ...}   ← FLATTEN
+```
+
+**Schema:**
+```python
+schema = {
+    "network-instance": {
+        Any(): {
+            "isis": {
+                Any(): {
+                    Optional("interface"): {
+                        Any(): {                         # interface name
+                            Optional("level"): {
+                                Any(): {                 # level number as string
+                                    Optional("adjacency"): {
+                                        Any(): {         # system ID
+                                            Optional("adjacency_state"): str,  # underscore
+                                            Optional("hold_time"): int,        # underscore
+                                            Optional("neighbor_ipv4_address"): str,
+                                            Optional("usable"): bool,          # augment, prefix stripped
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- `state` wrapper from JSON adjacency is flattened — fields promoted up
+- All hyphens → underscores: `hold-time` → `hold_time`, `adjacency-state` → `adjacency_state`
+- Augment fields have prefix stripped: `arcos-openconfig-isis-augments:usable` → `usable`
+- Every single field is `Optional()`
+
+---
+
+## Pattern 4: Statistics and Counters
+
+Used for commands that return numeric counters and statistics.
+
+**JSON Example:**
+```json
+{
+  "data": {
+    "openconfig-interfaces:interfaces": {
+      "interface": [
+        {
+          "name": "swp1",
+          "state": {
+            "oper-status": "UP"
+          },
+          "statistics": {
+            "counters": {
+              "in-octets": 12345,
+              "in-pkts": 100,
+              "out-octets": 54321
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+**Schema (flattened state, all Optional, underscores):**
+```python
+schema = {
+    Optional("interface"): {
+        Any(): {                         # interface name
+            Optional("oper_status"): str,   # flattened from state, underscore
+            Optional("admin_status"): str,  # flattened from state, underscore
+            Optional("statistics"): {
+                Optional("counters"): {
+                    Optional("in_octets"): int,    # underscore
+                    Optional("in_pkts"): int,      # underscore
+                    Optional("out_octets"): int,   # underscore
+                    Optional("out_pkts"): int,     # underscore
+                }
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- `state` wrapper flattened — `oper_status` sits directly under the interface
+- Counter fields ALL `Optional()` (may not be collected)
+- All hyphens → underscores
+- Use int type for numeric counters
+
+---
+
+## Pattern 5: Multi-Type Fields (Or)
+
+Used when a field can legitimately be different types based on device state.
+
+**Example:** Uptime can be a numeric timestamp (int) or a human-readable string.
+
+**Schema:**
+```python
+schema = {
+    Optional("interfaces"): {
+        Any(): {
+            Optional("uptime"): Or(int, str),  # Can be seconds (int) or "2d 3h 4m" (str)
+            Optional("mtu"): Or(int, str),      # Some devices return as int, others as str
+        }
+    }
+}
+```
+
+**Key Points:**
+- Use `Or()` sparingly — it weakens schema validation
+- Document why a field has multiple types in the schema proposal rationale
+- Prefer consistent types if the parser can normalize them
+- Fields with `Or()` are still `Optional()`
+
+---
+
+## Pattern 6: Sparse/Optional Arrays
+
+Used for commands where some devices return arrays, others return empty/missing.
+
+**Schema:**
+```python
+schema = {
+    Optional("adjacency"): {
+        Any(): {
+            Optional("adjacency_state"): str,
+            Optional("nlpid"): list,  # List of strings, may be empty or missing
+        }
+    }
+}
+```
+
+**Key Points:**
+- Mark array fields as `Optional()` if they may be absent
+- In the parser code, normalize single values to a list for consistency
+- Use `list` type (not `[str]`) for lists in the schema
+
+---
+
+## Pattern 7: ArcOS Augments
+
+Used for fields that arcOS adds to OpenConfig via augmentations.
+
+**JSON Keys (before stripping):**
+```
+"arcos-openconfig-isis-augments:usable"
+"arcos-openconfig-isis-augments:last-state-change-timestamp"
+"arcos-openconfig-segment-routing-augments:sid"
+"arcos-openconfig-isis-augments:is-type"
+```
+
+**Schema (prefixes stripped, underscores):**
+```python
+schema = {
+    Optional("adjacency"): {
+        Any(): {
+            Optional("adjacency_state"): str,     # OpenConfig standard field
+            Optional("usable"): bool,              # augment prefix stripped
+            Optional("last_state_change_timestamp"): str,  # prefix stripped + underscore
+            Optional("is_type"): str,              # prefix stripped + underscore
+        }
+    }
+}
+```
+
+**Value cleaning (also strip prefixes from values):**
+```python
+# JSON: "arcos-isis-types:LEVEL_1_2"
+# Parsed: "LEVEL_1_2"
+
+# JSON: "openconfig-isis-types:LEVEL_1_2"
+# Parsed: "LEVEL_1_2"
+
+# JSON: "oc-pol-types:ISIS"
+# Parsed: "ISIS"
+```
+
+**Key Points:**
+- Strip namespace prefix from key: `arcos-openconfig-isis-augments:usable` → `usable`
+- Strip namespace prefix from value: `arcos-isis-types:LEVEL_1_2` → `LEVEL_1_2`
+- Convert hyphens to underscores in the field name: `last-state-change-timestamp` → `last_state_change_timestamp`
+- The namespace prefix is handled via constants.py (e.g., `ARCOS_ISIS_AUGMENTS`)
+
+---
+
+## Pattern 8: Conditional Feature Blocks
+
+Used for features that may or may not be configured (BFD, SR, etc.).
+
+**Schema:**
+```python
+schema = {
+    Optional("adjacency"): {
+        Any(): {
+            Optional("adjacency_state"): str,
+            Optional("bfd"): {                  # entire block Optional
+                Optional("required"): bool,
+                Optional("up"): bool,
+                Optional("diagnostic"): str,
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- Entire feature blocks are `Optional()`
+- Sub-fields within feature blocks are also `Optional()`
+- Document in the rationale which features are conditional
+
+---
+
+## Common Field Name Conversions
+
+**RULE: Always use underscores in the schema. Never hyphens.**
+
+| OpenConfig (JSON key) | Schema field name | Notes |
+|---|---|---|
+| `hold-time` | `hold_time` | Always underscore |
+| `neighbor-ipv4-address` | `neighbor_ipv4_address` | Always underscore |
+| `adjacency-state` | `adjacency_state` | Always underscore |
+| `oper-status` | `oper_status` | Always underscore |
+| `form-factor` | `form_factor` | Always underscore |
+| `max-ecmp-paths` | `max_ecmp_paths` | Always underscore |
+| `level-capability` | `level_capability` | Always underscore |
+| `arcos-openconfig-isis-augments:is-type` | `is_type` | Strip prefix + underscore |
+| `arcos-openconfig-isis-augments:table-id` | `table_id` | Strip prefix + underscore |
+| `arcos-openconfig-isis-augments:system-id` | `system_id` | Strip prefix + underscore |
+
+---
+
+## How to Read a Complex OpenConfig JSON
+
+1. **Identify the data wrapper:** Always starts with `"data": {}`
+2. **Find the namespace:** Look for keys like `"openconfig-*:..."` or `"arcos-*:..."`
+3. **Navigate the hierarchy:** Follow the path through nested dicts
+4. **Identify arrays:** Look for arrays with `[]` — these become `Any()` keys in the schema
+5. **Find `state`/`config` wrappers:** These get FLATTENED (inner fields promoted up)
+6. **Identify augments:** Keys starting with `arcos-*:` — strip the prefix
+7. **Note types:** int, string, bool, list, dict
+8. **EVERYTHING is Optional:** Mark every field as `Optional()`
+
+---
+
+## Convention Validation Checklist
+
+Before finalizing ANY schema, verify:
+
+- [ ] Every leaf field is wrapped in `Optional()`
+- [ ] Every nested dict key is wrapped in `Optional()` (except `Any()` keys)
+- [ ] All field names use underscores (zero hyphens in field names)
+- [ ] No `state` or `config` keys appear in the schema
+- [ ] All `arcos-*:` prefixes are stripped from field names
+- [ ] All `openconfig-*:`, `oc-*:` prefixes are stripped from values (documented in value cleaning rules)
+- [ ] `Any()` is used for dynamic keys (instance names, interface names, system IDs)
+
+---
+
+*Version 1.1 — 2026-03-04. Updated with mandatory conventions from dry run validation.*

@@ -1,0 +1,455 @@
+# ArcOS Parser Schema Patterns
+
+Quick reference for common schema patterns in arcOS parsers. Use these as starting points when proposing schemas.
+
+---
+
+## Pattern 1: Simple Flat Output
+
+Used for commands that return a single-level structure with no repetition (e.g., `show version`).
+
+**JSON Example:**
+```json
+{
+  "data": {
+    "openconfig-system:system": {
+      "arcos-openconfig-system-augments:version": {
+        "state": {
+          "platform": "Virtual",
+          "sw-version": "8.2.1A",
+          "software": "Arrcus ArcOS"
+        }
+      }
+    }
+  }
+}
+```
+
+**Schema:**
+```python
+schema = {
+    "version": {
+        "platform": str,
+        "sw-version": str,
+        Optional("software"): str,
+        Optional("uptime"): str,
+    }
+}
+```
+
+**Key Points:**
+- Top-level key is often a condensed version of the command name
+- Fields are simple types (str, int, bool)
+- Most fields can be Optional() since not all devices include all fields
+
+---
+
+## Pattern 2: Network Instance + Protocol Hierarchy
+
+Used for protocol commands that navigate the network-instance hierarchy (ISIS, BGP, etc.).
+
+**JSON Structure:**
+```
+data["openconfig-network-instance:network-instances"]
+  -> network-instance[name="default"]
+    -> protocols.protocol[name="default"]
+      -> <protocol> (e.g., "isis", "bgp")
+```
+
+**Schema:**
+```python
+schema = {
+    "network-instance": {
+        Any(): {  # network instance name (e.g., "default", "VRF1")
+            "protocols": {
+                Any(): {  # protocol type or name
+                    Optional("peers"): {
+                        Any(): {  # peer ID or IP
+                            "state": str,
+                            Optional("uptime"): int,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- Use `Any()` for network instance names and protocol instance names
+- Preserve the OpenConfig hierarchy (network-instance -> protocols -> protocol)
+- Fields inside the protocol container are specific to the protocol
+
+---
+
+## Pattern 3: Interface with Sub-Resources
+
+Used for interface commands with nested levels, adjacencies, or statistics.
+
+**JSON Structure:**
+```
+interfaces
+  -> interface[interface-id="swp1"]
+    -> level[level-number="1"]
+      -> adjacencies[system-id="0000.0000.0001"]
+        -> state {...}
+```
+
+**Schema:**
+```python
+schema = {
+    "interface": {
+        Any(): {  # interface name (e.g., "swp1", "eth0")
+            "level": {
+                Any(): {  # level number as string
+                    "adjacency": {
+                        Any(): {  # system ID or neighbor identifier
+                            "state": str,
+                            Optional("holdtime"): int,
+                            Optional("neighbor-ip"): str,
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- Use `Any()` for interface names and dynamic IDs
+- Preserve the nesting hierarchy for clarity
+- Use shorter key names where appropriate (e.g., "adjacency" not "adjacencies")
+
+---
+
+## Pattern 4: Statistics and Counters
+
+Used for commands that return numeric counters and statistics.
+
+**JSON Example:**
+```json
+{
+  "data": {
+    "openconfig-interfaces:interfaces": {
+      "interface": [
+        {
+          "name": "swp1",
+          "state": {
+            "oper-status": "UP"
+          },
+          "statistics": {
+            "counters": {
+              "in-octets": 12345,
+              "in-pkts": 100,
+              "out-octets": 54321
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+**Schema:**
+```python
+schema = {
+    "interface": {
+        Any(): {  # interface name
+            "state": {
+                "oper-status": str,
+                Optional("admin-status"): str,
+            },
+            Optional("statistics"): {
+                "counters": {
+                    Optional("in-octets"): int,
+                    Optional("in-pkts"): int,
+                    Optional("out-octets"): int,
+                    Optional("out-pkts"): int,
+                }
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- Counter fields are always Optional() (may not be reset or collected)
+- Use int type for numeric counters
+- Group related counters under "statistics" or "counters"
+
+---
+
+## Pattern 5: Multi-Type Fields (Or)
+
+Used when a field can legitimately be different types based on device state.
+
+**Example:** Uptime can be a numeric timestamp (int) or a human-readable string.
+
+**Schema:**
+```python
+schema = {
+    "interfaces": {
+        Any(): {
+            "uptime": Or(int, str),  # Can be seconds (int) or "2d 3h 4m" (str)
+            "mtu": Or(int, str),      # Some devices return as int, others as str
+        }
+    }
+}
+```
+
+**Key Points:**
+- Use `Or()` sparingly — it makes schema validation weaker
+- Document why a field has multiple types in the schema proposal rationale
+- Prefer consistent types if the parser can normalize them
+
+---
+
+## Pattern 6: Sparse/Optional Arrays
+
+Used for commands where some devices return arrays, others return empty/missing.
+
+**JSON Examples:**
+```json
+# Device A: has NLPID
+{"nlpid": ["ipv4", "ipv6"]}
+
+# Device B: no NLPID
+{}
+
+# Device C: NLPID as single value
+{"nlpid": "ipv4"}
+```
+
+**Schema:**
+```python
+schema = {
+    "adjacency": {
+        Any(): {
+            "state": str,
+            Optional("nlpid"): [str],  # List, may be empty or missing
+        }
+    }
+}
+```
+
+**Key Points:**
+- Mark array fields as `Optional()` if they may be absent
+- In the parser code, normalize single values to a list for consistency
+- Document the normalization in the parser
+
+---
+
+## Pattern 7: ArcOS Augments
+
+Used for fields that arcOS adds to OpenConfig via augmentations.
+
+**JSON Keys:**
+```
+"arcos-openconfig-isis-augments:usable"
+"arcos-openconfig-isis-augments:last-state-change-timestamp"
+"arcos-openconfig-segment-routing-augments:sid"
+```
+
+**Schema:**
+```python
+schema = {
+    "adjacency": {
+        Any(): {
+            "state": str,  # OpenConfig standard field
+            Optional("usable"): bool,  # ArcOS augment
+            Optional("last-state-change-timestamp"): str,  # ArcOS augment
+        }
+    }
+}
+```
+
+**Key Points:**
+- ArcOS augment field names in the schema should drop the namespace prefix
+- The namespace prefix is handled in constants.py (e.g., `ARCOS_ISIS_AUGMENTS`)
+- Document which fields are augments vs. standard OpenConfig
+
+---
+
+## Pattern 8: Conditional Feature Blocks
+
+Used for features that may or may not be configured (BFD, SR, etc.).
+
+**JSON Example (with BFD):**
+```json
+{
+  "adjacency": {
+    "bfd": {
+      "required": true,
+      "up": true
+    }
+  }
+}
+```
+
+**JSON Example (without BFD):**
+```json
+{
+  "adjacency": {}
+}
+```
+
+**Schema:**
+```python
+schema = {
+    "adjacency": {
+        Any(): {
+            "state": str,
+            Optional("bfd"): {
+                Optional("required"): bool,
+                Optional("up"): bool,
+                Optional("diagnostic"): str,
+            }
+        }
+    }
+}
+```
+
+**Key Points:**
+- Entire feature blocks should be Optional()
+- Sub-fields within feature blocks should also be Optional()
+- Document in the rationale which features are conditional
+
+---
+
+## Pattern 9: Data + Details Structure
+
+Some devices return both summary data and detailed statistics.
+
+**JSON Structure:**
+```
+data: {...}
+details: {
+  metrics: {...}
+}
+```
+
+**Schema:**
+```python
+schema = {
+    "summary": {
+        "total-neighbors": int,
+        "total-up": int,
+    },
+    Optional("details"): {
+        "metrics": {
+            Optional("avg-holdtime"): int,
+            Optional("last-change"): str,
+        }
+    }
+}
+```
+
+**Key Points:**
+- Separate summary from details if the device provides both
+- Mark details section as Optional() if it may be missing
+- This pattern keeps parsers usable even if some fields aren't available
+
+---
+
+## Common Field Name Conversions
+
+When mapping OpenConfig JSON names to schema names:
+
+| OpenConfig (JSON) | Schema | Note |
+|---|---|---|
+| `hold-time` | `holdtime` or `hold-time` | Preserve hyphens for OpenConfig fields |
+| `neighbor-ipv4-address` | `neighbor-ipv4-address` | Keep as-is for clarity |
+| `adjacency-state` | `state` | May be shortened in schema |
+| `oper-status` | `oper-status` | Preserve OpenConfig standard names |
+| `form-factor` | `form_factor` | Use underscores only when necessary |
+| `num-cpu-cores` | `num_cpu_cores` | Use underscores for readability |
+
+---
+
+## How to Read a Complex OpenConfig JSON
+
+1. **Identify the data wrapper:** Always starts with `"data": {}`
+2. **Find the namespace:** Look for keys like `"openconfig-*:..."` or `"arcos-*:..."`
+3. **Navigate the hierarchy:** Follow the path through nested dicts
+4. **Identify repetition:** Look for arrays with `[]` — these become `Any()` keys in the schema
+5. **Note optionality:** Fields that may be missing become `Optional()`
+6. **Check types:** int, string, bool, list, dict
+
+Example:
+```json
+{
+  "data": {
+    "openconfig-network-instance:network-instances": {  ← namespace
+      "network-instance": [  ← array, becomes Any() in schema
+        {
+          "name": "default",
+          "protocols": {
+            "protocol": [  ← array, becomes Any() in schema
+              {
+                "isis": {
+                  "interface": [  ← array, becomes Any() in schema
+                    {
+                      "interface-id": "swp1",
+                      "levels": {
+                        "level": [  ← array, becomes Any() in schema
+                          {
+                            "level-number": 1,
+                            "adjacencies": {
+                              "adjacency": [  ← array, becomes Any() in schema
+                                {
+                                  "system-id": "0000.0000.0001",
+                                  "state": {...}  ← real fields inside
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+Becomes schema:
+```python
+schema = {
+    "network-instance": {
+        Any(): {
+            "protocols": {
+                Any(): {
+                    "isis": {
+                        "interface": {
+                            Any(): {
+                                "levels": {
+                                    Any(): {
+                                        "adjacencies": {
+                                            Any(): {
+                                                "state": {...}
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+---
+
+*Use these patterns as templates when proposing schemas. Adapt them to the specific JSON structure you're working with.*

@@ -1,0 +1,26 @@
+from .get import (
+    get_{feature}_{thing},
+    is_{feature}_{thing}_present,
+)
+from .verify import (
+    verify_{feature}_{thing},
+    verify_{feature}_{thing}_present,
+    verify_{feature}_{thing}_not_present,
+)
+from .configure import (
+    configure_{feature}_{thing},
+    unconfigure_{feature}_{thing},
+)
+
+__all__ = [
+    # Get APIs
+    "get_{feature}_{thing}",
+    "is_{feature}_{thing}_present",
+    # Verify APIs
+    "verify_{feature}_{thing}",
+    "verify_{feature}_{thing}_present",
+    "verify_{feature}_{thing}_not_present",
+    # Configure APIs
+    "configure_{feature}_{thing}",
+    "unconfigure_{feature}_{thing}",
+]

@@ -1,0 +1,330 @@
+# arcos-json-collector — Skill v1.0
+
+**Purpose:** Generate a pyATS collection script that connects to lab devices and collects `| display json | nomore` output for specified CLI commands. Saves each command's output as a separate JSON file for use by arcos-parser-gen.
+
+**Trigger:** When a user needs to collect JSON CLI outputs from ArcOS lab devices for parser development.
+
+---
+
+## OVERVIEW
+
+This skill generates a standalone Python script that:
+1. Connects to one or more ArcOS devices via pyATS testbed
+2. Executes a list of `show` commands with `| display json | nomore`
+3. Saves each command's raw JSON output to a file
+4. Validates the JSON is parseable
+5. Creates an index file listing all collected samples
+
+The generated script uses the existing pyATS/Unicon infrastructure (testbed.yaml + arcos plugin) and requires no additional dependencies.
+
+---
+
+## INPUTS REQUIRED
+
+### 1. Feature Name
+A short identifier used for directory naming:
+- `rib`, `fib`, `bgp`, `bfd`, `vrrp`, etc.
+
+### 2. Command List
+A table of commands to collect, each with:
+
+| Field | Description | Example |
+|-------|-------------|---------|
+| `id` | Short identifier (e.g., R1, F1) | `R1` |
+| `command` | Full CLI command (without `\| display json`) | `show network-instance default rib IPV4 ipv4-entries` |
+| `filename` | Output filename (without .json) | `rib_ipv4_entries` |
+| `description` | What this output contains | `All IPv4 RIB entries` |
+| `parameters` | Optional parameter substitutions | `{ni: default}` |
+
+### 3. Device Selection
+Which device(s) from the testbed to collect from:
+- Default: first device in testbed (`rtr1`)
+- Can specify multiple devices for topology-dependent outputs
+
+### 4. Output Directory
+Where to save collected JSON:
+- Default: `orchestrator/cli_outputs/{feature}/`
+
+---
+
+## GENERATION ALGORITHM
+
+### Step 1: Build the command manifest
+
+From the user's command table, build a Python list of dicts:
+
+```python
+COMMANDS = [
+    {
+        "id": "R1",
+        "command": "show network-instance default rib IPV4 ipv4-entries",
+        "filename": "rib_ipv4_entries",
+        "description": "All IPv4 RIB entries",
+    },
+    # ...
+]
+```
+
+### Step 2: Generate the collection script
+
+Generate a standalone Python script with this structure:
+
+```python
+#!/usr/bin/env python3
+"""Collect ArcOS JSON CLI outputs for {feature} parser development.
+
+Usage:
+    python collect_{feature}_outputs.py --testbed testbed.yaml [--device rtr1]
+
+Outputs saved to: orchestrator/cli_outputs/{feature}/
+"""
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime
+
+from pyats.topology import loader
+
+# --- Command manifest ---
+COMMANDS = [...]  # from Step 1
+
+# --- Output directory ---
+OUTPUT_DIR = "orchestrator/cli_outputs/{feature}"
+
+
+def collect_outputs(device, commands, output_dir):
+    """Execute commands and save JSON outputs.
+
+    Args:
+        device: Connected pyATS device object.
+        commands: List of command dicts from COMMANDS.
+        output_dir: Directory to save JSON files.
+
+    Returns:
+        dict: Summary with counts of success/failure.
+    """
+    os.makedirs(output_dir, exist_ok=True)
+
+    results = {"success": [], "failed": [], "empty": []}
+
+    for cmd_spec in commands:
+        cmd_id = cmd_spec["id"]
+        cmd = cmd_spec["command"] + " | display json | nomore"
+        filename = cmd_spec["filename"] + ".json"
+        filepath = os.path.join(output_dir, filename)
+
+        print(f"[{cmd_id}] Collecting: {cmd_spec['command']}")
+        print(f"     -> {filepath}")
+
+        try:
+            output = device.execute(cmd, timeout=60)
+
+            if not output or not output.strip():
+                print(f"     WARNING: Empty output for {cmd_id}")
+                results["empty"].append(cmd_id)
+                # Save empty marker
+                with open(filepath, "w") as f:
+                    json.dump({"_empty": True, "_command": cmd_spec["command"]}, f, indent=2)
+                continue
+
+            # Validate JSON
+            try:
+                parsed = json.loads(output)
+            except json.JSONDecodeError as e:
+                print(f"     ERROR: Invalid JSON for {cmd_id}: {e}")
+                # Save raw output for debugging
+                raw_path = filepath.replace(".json", ".raw.txt")
+                with open(raw_path, "w") as f:
+                    f.write(output)
+                results["failed"].append(cmd_id)
+                continue
+
+            # Save valid JSON
+            with open(filepath, "w") as f:
+                json.dump(parsed, f, indent=2)
+
+            # Report stats
+            size_kb = os.path.getsize(filepath) / 1024
+            print(f"     OK: {size_kb:.1f} KB")
+            results["success"].append(cmd_id)
+
+        except Exception as e:
+            print(f"     ERROR: {cmd_id} failed: {e}")
+            results["failed"].append(cmd_id)
+
+    return results
+
+
+def write_index(output_dir, commands, results, device_name):
+    """Write an index file summarizing all collected outputs.
+
+    Args:
+        output_dir: Directory where JSON files were saved.
+        commands: List of command dicts.
+        results: Results dict from collect_outputs.
+        device_name: Name of the device used.
+    """
+    index_path = os.path.join(output_dir, "INDEX.md")
+
+    with open(index_path, "w") as f:
+        f.write(f"# Collected JSON Outputs — {os.path.basename(output_dir)}\n\n")
+        f.write(f"**Device:** {device_name}\n")
+        f.write(f"**Collected:** {datetime.now().isoformat()}\n")
+        f.write(f"**Success:** {len(results['success'])} / {len(commands)}\n\n")
+
+        f.write("| ID | File | Status | Command |\n")
+        f.write("|----|------|--------|---------|\n")
+
+        for cmd_spec in commands:
+            cmd_id = cmd_spec["id"]
+            filename = cmd_spec["filename"] + ".json"
+            if cmd_id in results["success"]:
+                status = "OK"
+            elif cmd_id in results["empty"]:
+                status = "EMPTY"
+            else:
+                status = "FAILED"
+            f.write(f"| {cmd_id} | `{filename}` | {status} | `{cmd_spec['command']}` |\n")
+
+    print(f"\nIndex written to: {index_path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Collect ArcOS JSON CLI outputs for parser development"
+    )
+    parser.add_argument("--testbed", required=True, help="Path to testbed YAML file")
+    parser.add_argument("--device", default=None, help="Device name (default: first device)")
+    parser.add_argument("--output-dir", default=OUTPUT_DIR, help="Output directory")
+    args = parser.parse_args()
+
+    # Load testbed
+    testbed = loader.load(args.testbed)
+
+    # Select device
+    if args.device:
+        device = testbed.devices[args.device]
+    else:
+        device = list(testbed.devices.values())[0]
+
+    print(f"Connecting to {device.name}...")
+    device.connect(via="cli", log_stdout=False)
+
+    try:
+        print(f"Collecting {len(COMMANDS)} commands...\n")
+        results = collect_outputs(device, COMMANDS, args.output_dir)
+        write_index(args.output_dir, COMMANDS, results, device.name)
+
+        print(f"\n--- Summary ---")
+        print(f"Success: {len(results['success'])}")
+        print(f"Empty:   {len(results['empty'])}")
+        print(f"Failed:  {len(results['failed'])}")
+
+        if results["failed"]:
+            print(f"\nFailed commands: {', '.join(results['failed'])}")
+            sys.exit(1)
+    finally:
+        device.disconnect()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+### Step 3: Generate per-feature command manifest
+
+For each feature, the user provides the command table. The skill fills in the `COMMANDS` list and adjusts `OUTPUT_DIR`.
+
+---
+
+## OUTPUT FILES
+
+The skill generates:
+
+| File | Location | Purpose |
+|------|----------|---------|
+| `collect_{feature}_outputs.py` | `orchestrator/` | Collection script |
+| `cli_outputs/{feature}/*.json` | `orchestrator/` | Collected JSON (after running) |
+| `cli_outputs/{feature}/INDEX.md` | `orchestrator/` | Index of collected files |
+
+---
+
+## USAGE WORKFLOW
+
+1. **User provides command table** for the feature (RIB, FIB, etc.)
+2. **Skill generates** `collect_{feature}_outputs.py` with the command manifest
+3. **User runs** the script against their lab testbed:
+   ```bash
+   cd arcos_pyats_workspace
+   python orchestrator/collect_rib_outputs.py --testbed arcos_pyats_examples/testbed.yaml --device rtr1
+   ```
+4. **Script collects** all JSON outputs and writes INDEX.md
+5. **User reviews** the collected samples
+6. **Collected samples feed into** arcos-parser-gen for schema proposal
+
+---
+
+## VALIDATION RULES
+
+1. Every command must end with `| display json | nomore` when executed
+2. Every output must be valid JSON (json.loads succeeds)
+3. Empty outputs are flagged but saved with `_empty: true` marker
+4. Invalid JSON outputs are saved as `.raw.txt` for debugging
+5. INDEX.md must be generated with success/failure status for each command
+6. Script must gracefully handle connection failures and timeouts
+
+---
+
+## EXAMPLE: RIB Collection
+
+**Input command table:**
+
+| ID | Command | Filename | Description |
+|----|---------|----------|-------------|
+| R1 | `show network-instance default rib IPV4 ipv4-entries` | `rib_ipv4_entries` | All IPv4 routes |
+| R2 | `show network-instance default rib IPV4 ipv4-entries entry 10.20.0.0/24` | `rib_ipv4_entry_single` | Single IPv4 route |
+| R3 | `show network-instance default rib IPV6 ipv6-entries` | `rib_ipv6_entries` | All IPv6 routes |
+| R4 | `show network-instance default rib IPV6 ipv6-entries entry 10:20::/120` | `rib_ipv6_entry_single` | Single IPv6 route |
+| R5 | `show network-instance default rib IPV4 ipv4-label-entries` | `rib_ipv4_label_entries` | All IPv4 MPLS label entries |
+| R6 | `show network-instance default rib IPV4 ipv4-label-entries entry 16111` | `rib_ipv4_label_entry_single` | Single IPv4 label entry |
+| R7 | `show network-instance default rib IPV6 ipv6-label-entries` | `rib_ipv6_label_entries` | All IPv6 MPLS label entries |
+| R8 | `show network-instance default rib IPV6 ipv6-label-entries entry 16111` | `rib_ipv6_label_entry_single` | Single IPv6 label entry |
+
+**Generated script:** `orchestrator/collect_rib_outputs.py`
+
+**After running:**
+```
+orchestrator/cli_outputs/rib/
+├── INDEX.md
+├── rib_ipv4_entries.json
+├── rib_ipv4_entry_single.json
+├── rib_ipv4_label_entries.json
+├── rib_ipv4_label_entry_single.json
+├── rib_ipv6_entries.json
+├── rib_ipv6_entry_single.json
+├── rib_ipv6_label_entries.json
+└── rib_ipv6_label_entry_single.json
+```
+
+---
+
+## PARAMETERIZED COMMANDS
+
+Some commands need specific values that depend on what's actually in the device's routing table. The user should:
+
+1. First collect the "all entries" commands (R1, R3, R5, R7, F1, F3, etc.)
+2. Review the output to find real prefixes/labels/nexthop-ids
+3. Update the single-entry commands with actual values from the device
+4. Re-run the script (it overwrites existing files)
+
+The script supports a `--commands` flag to run specific command IDs:
+```bash
+# Collect only R2 and R4 after updating prefixes
+python orchestrator/collect_rib_outputs.py --testbed testbed.yaml --commands R2,R4
+```
+
+---
+
+*Part of the ArcOS pyATS Orchestrator System*

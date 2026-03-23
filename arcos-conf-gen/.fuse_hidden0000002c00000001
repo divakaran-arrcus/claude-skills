@@ -1,0 +1,80 @@
+# arcos-conf-gen — ArcOS Configuration Object Generator
+
+**Version:** 1.0 | **Status:** Built, ready for use
+
+Generate pyATS Genie configuration objects (Conf classes) for arcOS features using an approval-gated two-stage workflow.
+
+## Quick Start
+
+Describe your feature and Claude will pick up this skill automatically:
+
+```
+"Generate a conf object for BFD. Here's the feature spec: [paste]"
+```
+
+Or explicitly invoke:
+
+```
+"Use the arcos-conf-gen skill to create a conf object for VRRP"
+```
+
+## Workflow
+
+**Stage 1 — PROPOSE** (requires approval):
+1. Parse feature specification
+2. Decide hierarchy depth (flat vs. 2-level vs. 3-level vs. deep)
+3. Declare `managedattribute` definitions
+4. Map CLI commands to `build_config()` patterns
+5. Present proposal in conversation for review
+
+**Stage 2 — GENERATE** (after explicit approval):
+1. Generate conf object Python file
+2. Generate `__init__.py` with abstraction token
+3. Generate unit test skeleton
+4. Run 14-point validation checklist
+5. Write files to correct repo locations
+
+## Files
+
+```
+arcos-conf-gen/
+├── SKILL.md                              ← Main instructions (~570 lines, v1.0)
+├── README.md                             ← This file
+└── references/
+    ├── feature-spec-template.md          ← Input format (fill this out)
+    ├── flat-template.py                  ← Template: single-level conf object
+    ├── hierarchical-template.py          ← Template: 2+ level with children
+    ├── test-template.py                  ← Unit test skeleton
+    ├── init-template.py                  ← Standard __init__.py
+    └── patterns-reference.md             ← Quick reference card
+```
+
+## Input Format
+
+Fill out `references/feature-spec-template.md` with:
+- Feature name and display name
+- Hierarchy depth and children
+- Attribute definitions (name, type, CLI command, description)
+- Unconfiguration strategy
+- Expected CLI output examples
+- Test cases
+
+See the BFD example in the template for a complete sample.
+
+## Output Locations
+
+```
+Conf object:  genielibs/pkgs/conf-pkg/src/genie/libs/conf/{feature}/arcos/{feature}.py
+__init__.py:  genielibs/pkgs/conf-pkg/src/genie/libs/conf/{feature}/arcos/__init__.py
+Unit test:    genielibs/pkgs/conf-pkg/tests/arcos/test_{feature}.py
+```
+
+## Reference Implementations
+
+| Feature | Depth | Lines | Best For |
+|---------|-------|-------|----------|
+| ISIS | 3-level | 1417 | Complex multi-level, gold standard |
+| Interface | 2-level | 259 | Manual unconfig, subinterface IPs |
+| RoutePolicy | Flat | ~200 | Helper functions, dict config |
+| SegmentRouting | Flat | ~180 | Nested dict attributes |
+| StaticRouting | 5-level | ~400 | Deep cascading delegation |

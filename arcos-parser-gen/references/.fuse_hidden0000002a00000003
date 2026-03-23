@@ -1,0 +1,141 @@
+"""ArcOS <FEATURE> parsers using OpenConfig JSON output.
+
+Parsers for Arrcus ArcOS <FEATURE> commands using OpenConfig-based JSON format.
+"""
+
+import json
+import logging
+from typing import Any as TypeAny, Dict, Optional as TypeOptional
+
+from genie.metaparser import MetaParser
+from genie.metaparser.util.schemaengine import Any, Optional, Or
+from genie.metaparser.util.exceptions import SchemaEmptyParserError
+
+# Import constants and utilities specific to arcOS
+from genie.libs.parser.arcos.constants import (
+    ARCOS_ISIS_AUGMENTS,  # if needed
+    OPENCONFIG_NETWORK_INSTANCES,  # if needed
+    DEFAULT_INSTANCE,
+)
+from genie.libs.parser.arcos.utils import load_json_robust, validate_input
+
+logger = logging.getLogger(__name__)
+
+
+# ============================================================================
+# HELPER FUNCTIONS (if needed)
+# ============================================================================
+
+def extract_<feature>_data(json_output: Dict) -> Dict:
+    """Navigate to the <FEATURE> protocol data in the standard ArcOS JSON structure.
+
+    The expected layout is::
+
+        data[OPENCONFIG_NETWORK_INSTANCES].network-instance[]
+            .name == instance
+            .protocols.protocol[]
+                .name == DEFAULT_INSTANCE and contains "<feature>"
+
+    Returns the inner <feature> dictionary or an empty dict if not found.
+    """
+    data = json_output.get("data", {})
+    ni_container = data.get(OPENCONFIG_NETWORK_INSTANCES, {})
+
+    for ni in ni_container.get("network-instance", []):
+        if ni.get("name") == instance:
+            for protocol in ni.get("protocols", {}).get("protocol", []):
+                if protocol.get("name") == DEFAULT_INSTANCE and "<feature>" in protocol:
+                    return protocol["<feature>"]
+    return {}
+
+
+# ============================================================================
+# SCHEMA DEFINITIONS
+# ============================================================================
+
+class Show<CommandName>Schema(MetaParser):
+    """Schema for ArcOS ``show <command>`` output.
+
+    Describes the structure of parsed output from the JSON show command.
+    """
+
+    schema = {
+        # REPLACE WITH APPROVED SCHEMA FROM STAGE 1
+        # Example structure:
+        "<top_level_key>": {
+            Any(): {  # dynamic key (e.g., interface name, system-id)
+                "field1": str,
+                Optional("field2"): int,
+                Optional("nested"): {
+                    "subfield": str,
+                }
+            }
+        }
+    }
+
+
+# ============================================================================
+# PARSER IMPLEMENTATION
+# ============================================================================
+
+class Show<CommandName>(Show<CommandName>Schema):
+    """Parser for ArcOS ``show <command>`` (JSON format).
+
+    Command pattern::
+
+        show <command> | display json
+
+    When no explicit output is provided, the parser runs the above command
+    and parses the resulting OpenConfig JSON.
+    """
+
+    cli_command = "show <command>"
+
+    def cli(self, output: TypeOptional[str] = None) -> Dict[str, TypeAny]:
+        """Parse ArcOS show <command> JSON output.
+
+        Args:
+            output: Optional pre-captured JSON output. If None, device.execute()
+                   will be called to run the show command.
+
+        Returns:
+            Dictionary matching the schema.
+        """
+        if output is None:
+            cmd = f"{self.cli_command} | display json | nomore"
+            logger.debug("Executing command: %s", cmd)
+            output = self.device.execute(cmd)
+
+        logger.debug("Parsing ArcOS <command> JSON output")
+        ret_dict: Dict[str, TypeAny] = {}
+
+        try:
+            # Use load_json_robust to handle both raw JSON strings and dicts
+            parsed_json = load_json_robust(output)
+
+            # Navigate to the data container
+            data = parsed_json.get("data", {})
+
+            # CUSTOMIZE: Extract relevant structure from OpenConfig JSON
+            # Example for ISIS:
+            # isis_data = extract_isis_data(parsed_json)
+            # interfaces = isis_data.get("interfaces", {}).get("interface", [])
+
+            # CUSTOMIZE: Build return dictionary matching the approved schema
+            # Example:
+            # ret_dict["<top_level_key>"] = {}
+            # for interface in interfaces:
+            #     intf_id = interface.get("interface-id")
+            #     ret_dict["<top_level_key>"][intf_id] = {
+            #         "field1": interface.get("field1"),
+            #         "field2": interface.get("field2"),
+            #     }
+
+        except json.JSONDecodeError as e:
+            logger.error("JSON decode error: %s", e)
+            raise
+        except Exception as e:
+            logger.error("Error parsing output: %s", e)
+            raise
+
+        return ret_dict

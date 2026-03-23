@@ -1,0 +1,184 @@
+# Parser Schema Proposal: `show <COMMAND>`
+
+**Proposal ID:** `parser-<command-slug>-schema`
+**Date:** YYYY-MM-DD
+**Command:** `show <COMMAND> | display json`
+**Status:** PENDING → APPROVED
+
+---
+
+## Executive Summary
+
+Brief description of what this parser does and which feature/protocol it covers.
+
+Example: "This parser extracts ISIS neighbor adjacency information from the JSON output of `show isis neighbors | display json`, normalizing OpenConfig JSON structure into a flat, intuitive Python dictionary."
+
+---
+
+## JSON Structure Overview
+
+Describe the structure of the input JSON:
+- Top-level namespaces (e.g., `data["openconfig-network-instance:network-instances"]`)
+- Key hierarchies (arrays vs. dicts)
+- Example keys and nesting
+
+Example:
+```
+{
+  "data": {
+    "openconfig-network-instance:network-instances": {
+      "network-instance": [
+        {
+          "name": "default",
+          "protocols": {
+            "protocol": [
+              {
+                "name": "default",
+                "isis": {
+                  "interface": [
+                    {
+                      "interface-id": "swp1",
+                      "level": [
+                        {
+                          "level-number": 1,
+                          "adjacency": [...]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+---
+
+## Proposed Schema
+
+The following is the proposed pyATS MetaParser schema dict. This describes the structure of the parser's output (not the input JSON).
+
+```python
+schema = {
+    "<top_level_key>": {
+        Any(): {  # Dynamic key (e.g., system-id, interface name)
+            "field1": str,
+            Optional("field2"): int,
+            Optional("nested_dict"): {
+                "subfield": str,
+                Optional("subfield2"): Or(int, str),
+            },
+            Optional("array_field"): [str],
+        }
+    }
+}
+```
+
+### Rationale for Key Decisions
+
+1. **Use of `Any()`**
+   - `Any()` is used for keys that vary based on the configuration or device state
+   - Example: interface names, system IDs, protocol instance names
+   - Reason: These keys are dynamic and can't be hardcoded in the schema
+
+2. **Use of `Optional()`
+   - Fields marked `Optional()` may not be present in all device outputs
+   - Example: BFD configuration only present if BFD is enabled
+   - Reason: Some features are conditionally present based on device config
+
+3. **Use of `Or()`
+   - Fields that can be multiple types use `Or()` (e.g., uptime as int OR string)
+   - Reason: Some fields have inconsistent types across device variants
+
+4. **Field Name Mapping**
+   - OpenConfig field names often use hyphens (e.g., "hold-time")
+   - Proposed schema may use underscores for Python convention (e.g., "hold_time")
+   - Or preserve hyphens if they're important to the feature domain
+   - Reason: Consistency with pyATS conventions and readability
+
+5. **Hierarchy Decisions**
+   - Explain whether the schema preserves the OpenConfig hierarchy or flattens it
+   - Explain any transformation logic
+   - Reason: Balance between fidelity to OpenConfig and usability in scripts
+
+---
+
+## Example Output
+
+Here's an example of what the parser will produce, given sample JSON input:
+
+```python
+{
+    "network-instance": {
+        "default": {
+            "isis": {
+                "default": {
+                    "interface": {
+                        "swp1": {
+                            "level": {
+                                "1": {
+                                    "adjacency": {
+                                        "0000.0000.0001": {
+                                            "state": "UP",
+                                            "holdtime": 30,
+                                            "adjacency-type": "L1_L2",
+                                            "neighbor-ipv4-address": "10.0.0.1",
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+```
+
+---
+
+## Schema Validation
+
+- [ ] All required fields are present
+- [ ] Field types match expected types from JSON
+- [ ] Optional fields are marked as Optional()
+- [ ] Dynamic keys use Any()
+- [ ] Field names are consistent and follow OpenConfig conventions where applicable
+- [ ] Hierarchy is clear and navigable for end users (script writers)
+
+---
+
+## Feedback Section (for review)
+
+**Reviewer comments:**
+(Empty until review)
+
+**Proposed changes:**
+(Reviewer suggests changes here)
+
+**Accepted changes:**
+(Claude confirms acceptance and updates schema)
+
+---
+
+## Approval
+
+**Approved by:** (User name)
+**Date approved:** YYYY-MM-DD
+**Notes:** (Any final notes)
+
+Once approved, this schema is frozen and code generation proceeds.
+
+---
+
+## Related Files
+
+- **JSON sample:** `orchestrator/cli_outputs/<feature>/<command>.json`
+- **Parser code location:** `genieparser/src/genie/libs/parser/arcos/show_<command>.py`
+- **Test location:** `genieparser/src/genie/libs/parser/arcos/tests/test_arcos_<command>.py`
